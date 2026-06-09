@@ -15,7 +15,7 @@ pinned: false
 
 ### Temporal Clinical Concept Drift Detection via Retrieval-Augmented Hybrid Ensemble Classification
 
-[![CI/CD Pipeline](https://github.com/Shoryamishra61/DriftShield-Clinical-UI/actions/workflows/ci.yml/badge.svg)](https://github.com/Shoryamishra61/DriftShield-Clinical-UI/actions)
+[![CI/CD Pipeline](https://github.com/Shoryamishra61/DriftShield-MLOps-Telemetry/actions/workflows/ci.yml/badge.svg)](https://github.com/Shoryamishra61/DriftShield-MLOps-Telemetry/actions)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat&logo=python&logoColor=white)](https://python.org)
 [![PyTorch 2.3](https://img.shields.io/badge/PyTorch-2.3-EE4C2C?style=flat&logo=pytorch&logoColor=white)](https://pytorch.org)
 [![HuggingFace Transformers](https://img.shields.io/badge/🤗_Transformers-4.35+-FFD21E?style=flat)](https://huggingface.co/transformers)
