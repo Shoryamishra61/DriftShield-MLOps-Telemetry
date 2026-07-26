@@ -51,7 +51,9 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # Helper function to read telemetry data
-LOG_PATH = Path("monitoring/query_logs.jsonl")
+_TMP_LOG_PATH = Path("/tmp/monitoring/query_logs.jsonl")
+_LOCAL_LOG_PATH = Path("monitoring/query_logs.jsonl")
+LOG_PATH = _TMP_LOG_PATH if _TMP_LOG_PATH.exists() else _LOCAL_LOG_PATH
 
 def load_telemetry_data() -> pd.DataFrame:
     if not LOG_PATH.exists():

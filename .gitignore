@@ -25,14 +25,18 @@ env/
 .DS_Store
 Thumbs.db
 
-# ML Artifacts (large files)
+# ML Artifacts (large model weights — exclude intermediate checkpoints)
 *.pt
-!models/__init__.py
+checkpoints/checkpoint-*/
+
+# Explicitly INCLUDE the production model checkpoint (needed for HF Spaces)
+!checkpoints/best_model/
+!checkpoints/best_model/**
 
 # Data (large files)
 data/processed/
 
-# Monitoring logs
+# Monitoring logs — exclude local dev logs but allow the directory itself
 monitoring/query_logs.jsonl
 
 # Environment
@@ -50,3 +54,7 @@ htmlcov/
 # Results (regenerated)
 results/figures/
 results/*.json
+
+# NOTE: rag/index/ is intentionally NOT excluded — the FAISS index must be
+# committed so HF Spaces can access it without rebuilding at runtime.
+# rag/index/ only contains ~473 KB of files.

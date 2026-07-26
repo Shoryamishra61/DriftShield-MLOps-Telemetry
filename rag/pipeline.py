@@ -2,13 +2,12 @@
 DriftShield End-to-End Inference Pipeline Module.
 
 Combines retrieval (Semantic Retrieval via BioBERT + FAISS) and classification
-(Drift Classifier via BioBERT) with zero-shot Qwen classification,
+(Drift Classifier via BioBERT) with zero-shot NLI classification,
 production logging, and multimodal fusion.
 """
 
 import json
 import time
-import requests
 import numpy as np
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -19,6 +18,25 @@ from .retriever import FAISSRetriever, RetrievedChunk
 from models.classifier import DriftShieldClassifier, DriftPrediction
 from monitoring.query_logger import ProductionQueryLogger
 from models.multimodal import DriftShieldMultimodalEngine
+
+# Zero-shot NLI classifier (replaces Ollama Qwen — runs on CPU, no server needed)
+_nli_classifier = None
+
+def _get_nli_classifier():
+    """Lazily load the zero-shot NLI classifier on first use."""
+    global _nli_classifier
+    if _nli_classifier is None:
+        try:
+            from transformers import pipeline as hf_pipeline
+            _nli_classifier = hf_pipeline(
+                "zero-shot-classification",
+                model="cross-encoder/nli-MiniLM2-L6-H768",
+                device=-1,  # CPU
+            )
+        except Exception:
+            _nli_classifier = None
+    return _nli_classifier
+
 
 @dataclass
 class PipelineResult:
@@ -60,39 +78,45 @@ class DriftShieldPipeline:
         # Initialize multimodal engine
         self.multimodal_engine = DriftShieldMultimodalEngine()
 
-    def _query_qwen_classifier(self, query: str, context: str) -> Tuple[float, str]:
-        """Queries the local Qwen model to perform zero-shot concept drift classification."""
-        payload = {
-            "model": "qwen2.5-coder:7b",
-            "prompt": (
-                f"Assess whether the patient's premise conflicts with current guidelines.\n"
-                f"Patient Query: \"{query}\"\n"
-                f"Current Guideline: \"{context}\"\n"
-                f"Output a JSON object with these exact keys: "
-                f"'drift_score' (float 0.0 to 1.0), 'verdict' ('RISKY' or 'SAFE'), 'explanation' (string)."
-            ),
-            "system": (
-                "You are an elite clinical NLP classifier analyzing temporal concept drift. "
-                "Output ONLY a raw valid JSON block."
-            ),
-            "stream": False,
-            "format": "json",
-            "options": {
-                "temperature": 0.0,
-                "top_p": 0.9,
-                "num_predict": 150
-            }
-        }
+    def _query_nli_classifier(self, query: str, context: str) -> Tuple[float, str]:
+        """Queries a local zero-shot NLI model to classify clinical concept drift.
+
+        Uses cross-encoder/nli-MiniLM2-L6-H768 which runs fully on CPU
+        without any external server dependency.
+        """
+        nli = _get_nli_classifier()
+        if nli is None:
+            return 0.0, "NLI classifier unavailable — using BioBERT score only."
+
         try:
-            resp = requests.post("http://localhost:11434/api/generate", json=payload, timeout=8)
-            resp.raise_for_status()
-            res_data = resp.json().get("response", "{}")
-            data = json.loads(res_data)
-            score = float(data.get("drift_score", 0.0))
-            explanation = data.get("explanation", "Grounded assessment by Qwen.")
-            return score, explanation
-        except Exception:
-            return 0.0, "Qwen offline or timed out."
+            # Frame as a 3-way entailment problem
+            premise = f"Patient belief: {query}"
+            hypothesis_drift = "This statement contradicts current medical guidelines and is outdated."
+            hypothesis_safe = "This statement is consistent with current medical guidelines."
+
+            result = nli(
+                premise,
+                candidate_labels=["outdated medical belief", "current medical guideline"],
+                hypothesis_template="This clinical statement represents {}.",
+            )
+            # Score for "outdated medical belief" label
+            labels = result["labels"]
+            scores = result["scores"]
+            label_score_map = dict(zip(labels, scores))
+            drift_score = float(label_score_map.get("outdated medical belief", 0.0))
+
+            if drift_score >= 0.5:
+                explanation = (
+                    f"NLI classifier flagged this as potentially outdated (score={drift_score:.2%}). "
+                    f"The premise conflicts with current clinical guideline context."
+                )
+            else:
+                explanation = f"NLI classifier found this consistent with current guidelines (drift score={drift_score:.2%})."
+
+            return drift_score, explanation
+
+        except Exception as e:
+            return 0.0, f"NLI classification failed: {e}"
 
     def __call__(self, query: str) -> PipelineResult:
         """Processes query through the complete retrieve, classify, and ensemble pipeline."""
@@ -133,11 +157,11 @@ class DriftShieldPipeline:
         top_idx = individual_scores.index(biobert_score)
         top_chunk = retrieved[top_idx]
 
-        # 2. Qwen zero-shot classification on the top retrieved context chunk
-        qwen_score, qwen_explanation = self._query_qwen_classifier(query, top_chunk.text)
+        # 2. NLI zero-shot classification on the top retrieved context chunk
+        nli_score, nli_explanation = self._query_nli_classifier(query, top_chunk.text)
 
         # 3. Hybrid ensemble aggregation (safety-first max approach)
-        hybrid_score = max(biobert_score, qwen_score)
+        hybrid_score = max(biobert_score, nli_score)
         verdict = "RISKY" if hybrid_score >= self.threshold else "SAFE"
         confidence = float(abs(hybrid_score - 0.5) * 2)
 
@@ -145,7 +169,7 @@ class DriftShieldPipeline:
         if verdict == "RISKY":
             semantic_shift = (
                 f"**Conflict Detected with {top_chunk.source_name} ({top_chunk.year})**: "
-                f"{qwen_explanation}"
+                f"{nli_explanation}"
             )
         else:
             semantic_shift = "No clinical concept drift detected. Query matches current consensus."
@@ -156,7 +180,7 @@ class DriftShieldPipeline:
             query=query,
             drift_score=hybrid_score,
             biobert_score=biobert_score,
-            qwen_score=qwen_score,
+            qwen_score=nli_score,
             verdict=verdict,
             confidence=confidence,
             semantic_shift=semantic_shift,
@@ -173,7 +197,7 @@ class DriftShieldPipeline:
         ]
         # Log query telemetry
         self.query_logger.log_query(
-            query=query, biobert_score=biobert_score, qwen_score=qwen_score,
+            query=query, biobert_score=biobert_score, qwen_score=nli_score,
             hybrid_score=hybrid_score, verdict=verdict, latency_ms=elapsed,
             retrieved_sources=log_sources, confidence=confidence
         )

@@ -36,7 +36,7 @@ class ProductionQueryLogger:
                 cls._instance = super(ProductionQueryLogger, cls).__new__(cls)
             return cls._instance
 
-    def __init__(self, log_dir: Path = Path("monitoring"), log_filename: str = "query_logs.jsonl") -> None:
+    def __init__(self, log_dir: Path = Path("/tmp/monitoring"), log_filename: str = "query_logs.jsonl") -> None:
         """Initializes the query logger.
 
         Args:
